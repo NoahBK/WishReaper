@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="Release" src="https://img.shields.io/badge/release-v0.7.1-bb2736?style=flat-square">
+  <img alt="Release" src="https://img.shields.io/badge/release-v0.7.2-bb2736?style=flat-square">
   <a href="https://github.com/NoahBK/WishReaper/actions/workflows/test.yml"><img alt="GitHub Actions tests" src="https://github.com/NoahBK/WishReaper/actions/workflows/test.yml/badge.svg"></a>
   <img alt="Steam Families" src="https://img.shields.io/badge/Steam-Families-1b2838?style=flat-square">
 </p>
@@ -84,7 +84,7 @@ No. Shared access can change if the family membership, license, or publisher res
 
 ## Latest changes
 
-**v0.7.1**
+**v0.7.2**
 
 * Removed the game-specific diagnostic prefill. Automatic detection does not require manual input.
 * Kept complete wishlist scanning, Steam Families eligibility checks, and explicit removal confirmation.
