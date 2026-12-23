@@ -150,10 +150,10 @@ test('unknown ownership cannot silently qualify a game for removal', () => {
 
 test('Steam UM APIs replace the obsolete webapi_token endpoint', () => {
   const script = fs.readFileSync(path.join(__dirname, '..', 'WishReaper.user.js'), 'utf8');
-  assert.match(script, /umGet\('FamilyGroups', 'GetFamilyGroupForUser'/);
-  assert.match(script, /umGet\('FamilyGroups', 'GetSharedLibraryApps'/);
-  assert.match(script, /umGet\('Wishlist', 'GetWishlist'/);
-  assert.match(script, /umPost\('Wishlist', 'RemoveFromWishlist'/);
+  assert.match(script, /umGet\\s*\\('FamilyGroups', 'GetFamilyGroupForUser'/);
+  assert.match(script, /umGet\\s*\\('FamilyGroups', 'GetSharedLibraryApps'/);
+  assert.match(script, /umGet\\s*\\('Wishlist', 'GetWishlist'/);
+  assert.match(script, /umPost\(\s*'Wishlist',\s*'RemoveFromWishlist'/);
   assert.match(script, /credentials:\s*'same-origin'/);
   assert.doesNotMatch(script, /ajaxgetasyncconfig|webapi_token|GM_xmlhttpRequest|api\.steampowered\.com/);
   assert.doesNotMatch(script, /\.json\(\)/);
