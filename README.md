@@ -36,6 +36,7 @@ WishReaper scans your **entire Steam wishlist** and checks it against games you 
 | **Access checks** | Distinguishes owned, shared, excluded, and unknown entries rather than assuming everything is playable. |
 | **Safe cleanup** | Starts with nothing selected, checks the account and wishlist, and verifies the result after removal. |
 | **Optional diagnostics** | Inspect an AppID if something looks wrong. The field is empty by default and is not needed for automatic scanning. |
+| **Clear API errors** | Identifies which Steam request failed and distinguishes HTML redirects from empty or malformed JSON responses. |
 | **Manual entries** | Add individual AppIDs or store links to your preview, clearly marked as unverified. |
 
 ## Install
@@ -51,6 +52,8 @@ WishReaper scans your **entire Steam wishlist** and checks it against games you 
 > **Official download:** [WishReaper on GitHub Gist](https://gist.github.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce). The Gist is the intended installation and update source. The userscript in this repository is kept for source review, version history, and automated tests.
 
 ## Using WishReaper
+
+If Steam returns a login or error page instead of JSON, WishReaper now identifies the specific request and reports its HTTP status and response type. Reload the Store page while signed in. If the error happened during removal, refresh the wishlist before retrying to confirm whether Steam already removed the item.
 
 1. **Scan.** WishReaper reads the full wishlist and Steam Families library, then compares AppIDs.
 2. **Review.** Check which titles are yours and which are available through family sharing. Sharing may end later.
