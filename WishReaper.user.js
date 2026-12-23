@@ -27,12 +27,12 @@
 
   function normalizeSteamId(value) {
     const text = String(value ?? '').trim();
-    return /^\\d{17}$/.test(text) ? text : '';
+    return /^\d{17}$/.test(text) ? text : '';
   }
 
   function accountIdToSteamId(value) {
     const text = String(value ?? '').trim();
-    if (!/^\\d{1,10}$/.test(text)) return '';
+    if (!/^\d{1,10}$/.test(text)) return '';
     const accountId = BigInt(text);
     if (accountId <= 0n || accountId > 0xffffffffn) return '';
     return (STEAM_ID64_BASE + accountId).toString();
@@ -64,7 +64,7 @@
     }
 
     const cookie = String(sources.cookie || '');
-    const cookieMatch = cookie.match(/(?:^|;\\s*)steamLoginSecure=([^;]+)/i);
+    const cookieMatch = cookie.match(/(?:^|;\s*)steamLoginSecure=([^;]+)/i);
     if (cookieMatch) {
       try {
         const value = decodeURIComponent(cookieMatch[1]).split('||')[0];
@@ -76,7 +76,7 @@
     }
 
     const html = String(sources.html || '');
-    const htmlMatch = html.match(/g_steamID\\s*=\\s*["']?(\\d{17})["']?/i);
+    const htmlMatch = html.match(/g_steamID\s*=\s*["']?(\d{17})["']?/i);
     if (htmlMatch) return normalizeSteamId(htmlMatch[1]);
 
     return '';
