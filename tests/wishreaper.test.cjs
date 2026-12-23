@@ -173,7 +173,7 @@ test('Gist metadata stays on the stable install and update URLs', () => {
   const gistRaw = 'https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js';
   assert.equal(script.match(/^\/\/ @downloadURL\s+(.+)$/m)[1].trim(), gistRaw);
   assert.equal(script.match(/^\/\/ @updateURL\s+(.+)$/m)[1].trim(), gistRaw);
-  assert.match(script, /^\/\/ @version\s+0\.7\.3$/m);
+  assert.match(script, /^\/\/ @version\s+0\.7\.4$/m);
 });
 
 
