@@ -150,15 +150,14 @@ test('unknown ownership cannot silently qualify a game for removal', () => {
 
 test('Steam UM APIs replace the obsolete webapi_token endpoint', () => {
   const script = fs.readFileSync(path.join(__dirname, '..', 'WishReaper.user.js'), 'utf8');
-  assert.match(script, /umGet\\s*\\('FamilyGroups', 'GetFamilyGroupForUser'/);
-  assert.match(script, /umGet\\s*\\('FamilyGroups', 'GetSharedLibraryApps'/);
-  assert.match(script, /umGet\\s*\\('Wishlist', 'GetWishlist'/);
-  assert.match(script, /umPost\(\s*'Wishlist',\s*'RemoveFromWishlist'/);
+  assert.match(script, /umGet\s*\(\s*'FamilyGroups',\s*'GetFamilyGroupForUser'/);
+  assert.match(script, /umGet\s*\(\s*'FamilyGroups',\s*'GetSharedLibraryApps'/);
+  assert.match(script, /umGet\s*\(\s*'Wishlist',\s*'GetWishlist'/);
+  assert.match(script, /umPost\s*\(\s*'Wishlist',\s*'RemoveFromWishlist'/);
   assert.match(script, /credentials:\s*'same-origin'/);
   assert.doesNotMatch(script, /ajaxgetasyncconfig|webapi_token|GM_xmlhttpRequest|api\.steampowered\.com/);
   assert.doesNotMatch(script, /\.json\(\)/);
 });
-
 test('diagnostic field remains empty and matching is automatic', () => {
   const script = fs.readFileSync(path.join(__dirname, '..', 'WishReaper.user.js'), 'utf8');
   assert.doesNotMatch(script, /TARGET_APPID|diagnosisInput\.value\s*=/);
