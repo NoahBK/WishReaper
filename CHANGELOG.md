@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.2
+
+* Replaced direct response `.json()` calls with a safe JSON reader for Steam API, session-token, and wishlist-removal requests.
+* Detects HTML login/home pages, redirects, empty responses, and malformed JSON. Shows which Steam request failed instead of a raw JSON parsing exception.
+* Avoids exposing response bodies or session tokens in error messages.
+
+
 Changes to the WishReaper userscript. Releases distributed from the [official GitHub Gist](https://gist.github.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce).
 
 ## v0.7.1

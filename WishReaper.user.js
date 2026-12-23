@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WishReaper - Steam Wishlist Cleaner
 // @namespace    local.wishreaper
-// @version      0.7.1
+// @version      0.7.2
 // @downloadURL  https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js
 // @updateURL    https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js
 // @description  Audit the complete Steam wishlist against your owned and playable Steam Families games before removing selected entries.
@@ -23,6 +23,40 @@
   function validAppId(value) {
     const n = Number(value);
     return Number.isSafeInteger(n) && n > 0 && n <= 4294967295 ? n : null;
+  }
+
+  function responseHeader(headers, name) {
+    const prefix = name.toLowerCase() + ':';
+    const line = String(headers || '').split(/\r?\n/).find(item => item.toLowerCase().startsWith(prefix));
+    return line ? line.slice(prefix.length).trim() : '';
+  }
+
+  function safeResponsePath(value) {
+    const match = String(value || '').match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?/i);
+    return match ? match[1] + (match[2] || '/') : '';
+  }
+
+  function parseJsonResponse(text, source, details = {}) {
+    const raw = String(text ?? '').replace(/^\uFEFF/, '').trim();
+    let parsed;
+    try {
+      if (!raw) throw new Error('empty');
+      parsed = JSON.parse(raw);
+    } catch (_) {
+      const contentType = String(details.contentType || '').split(';')[0].trim();
+      const looksLikeHtml = /^<(?:!doctype\s+html|html|head|body)\b/i.test(raw) ||
+        /text\/html/i.test(contentType);
+      const status = details.status == null ? '' : 'HTTP ' + details.status;
+      const type = contentType ? 'Content-Type: ' + contentType : 'Content-Type: unavailable';
+      const path = details.finalUrl ? ' Final URL: ' + safeResponsePath(details.finalUrl) + '.' : '';
+      const redirected = details.redirected ? ' Steam redirected the request before responding.' : '';
+      const kind = looksLikeHtml
+        ? 'Steam returned an HTML page instead of JSON. This usually means the Steam session expired, the request was redirected to a sign-in/home page, or Steam returned a web challenge.'
+        : 'Steam returned an empty or malformed JSON response.';
+      throw new Error(source + ' did not return valid JSON (' + [status, type].filter(Boolean).join('; ') + '). ' +
+        kind + redirected + path + ' Reload the Steam Store page while signed in and try again. If this happened during removal, refresh your wishlist before retrying to verify whether the item was removed.');
+    }
+    return parsed;
   }
 
   function parseAppIds(value) {
@@ -79,7 +113,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { validAppId, parseAppIds, parseWishlist, indexFamily, classify };
+    module.exports = { validAppId, parseAppIds, parseWishlist, indexFamily, classify, parseJsonResponse };
     return;
   }
 
@@ -116,10 +150,22 @@
     const url = 'https://api.steampowered.com/' + path + (query.size ? '?' + query.toString() : '');
     return new Promise((resolve, reject) => GM_xmlhttpRequest({
       method: 'GET', url, timeout: 30000,
+      headers: { Accept: 'application/json' },
       onload(res) {
-        if (res.status !== 200) return reject(new Error('Steam Web API returned HTTP ' + res.status + '.'));
-        try { resolve(JSON.parse(res.responseText)); }
-        catch (_) { reject(new Error('Steam Web API returned invalid JSON.')); }
+        const contentType = responseHeader(res.responseHeaders, 'content-type');
+        if (res.status !== 200) {
+          return reject(new Error(path + ' failed with HTTP ' + res.status + (res.statusText ? ' ' + res.statusText : '') +
+            (contentType ? ' (' + contentType.split(';')[0] + ')' : '') + '. Check that Steam is signed in and try again.'));
+        }
+        const finalUrl = String(res.finalUrl || url);
+        const redirected = safeResponsePath(finalUrl) !== safeResponsePath(url);
+        try {
+          resolve(parseJsonResponse(res.responseText, path, {
+            status: res.status, contentType, finalUrl, redirected
+          }));
+        } catch (error) {
+          reject(error);
+        }
       },
       onerror() { reject(new Error('Could not contact the Steam Web API.')); },
       ontimeout() { reject(new Error('Steam Web API request timed out.')); }
@@ -131,10 +177,28 @@
     const storeConfig = config('data-store_user_config');
     let token = String(storeConfig.webapi_token || '').trim();
     if (!token) {
-      const response = await fetch('/pointssummary/ajaxgetasyncconfig', { credentials: 'same-origin' });
-      if (!response.ok) throw new Error('Could not retrieve a Steam session token.');
-      const data = await response.json();
+      const tokenUrl = new URL('/pointssummary/ajaxgetasyncconfig', location.origin);
+      const response = await fetch(tokenUrl, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' }
+      });
+      const responseText = await response.text();
+      if (!response.ok) {
+        throw new Error('Steam session-token request failed with HTTP ' + response.status +
+          (response.redirected ? ' after a redirect.' : '.') +
+          ' Sign in to the Steam Store, reload your wishlist, and try again.');
+      }
+      const data = parseJsonResponse(responseText, 'Steam session-token request', {
+        status: response.status,
+        contentType: response.headers.get('content-type') || '',
+        finalUrl: response.url,
+        redirected: response.redirected
+      });
       token = String(data?.data?.webapi_token || '').trim();
+      if (!token) {
+        throw new Error('Steam returned JSON but did not provide a webapi_token. The Steam Store session may have expired or the account is not signed in on store.steampowered.com. Reload the Store page while signed in and try again.');
+      }
     }
     if (!token) throw new Error('Sign in to Steam to retrieve a Steam session token.');
     const fromPage = String(userConfig.steamid || steamPage.g_steamID || '').trim();
@@ -210,7 +274,7 @@
 
   const panel = element('section');
   panel.id = PANEL_ID;
-  const title = element('h3', '', 'WishReaper 0.7.1');
+  const title = element('h3', '', 'WishReaper 0.7.2');
   const summary = element('p', 'wr-muted', 'Nothing is removed without your selection and confirmation.');
   const actions = element('div');
   const scanButton = element('button', '', 'Scan complete wishlist');
@@ -361,7 +425,13 @@
       body: body.toString()
     });
     if (!result.ok) throw new Error('Steam removal returned HTTP ' + result.status + '.');
-    const data = await result.json();
+    const responseText = await result.text();
+    const data = parseJsonResponse(responseText, 'Steam wishlist removal for AppID ' + id, {
+      status: result.status,
+      contentType: result.headers.get('content-type') || '',
+      finalUrl: result.url,
+      redirected: result.redirected
+    });
     if (!(data?.success === true || data?.success === 1 || data?.response?.success === true || data?.response?.success === 1)) {
       throw new Error('Steam did not confirm removal.');
     }
