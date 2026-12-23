@@ -32,12 +32,8 @@
   }
 
   function safeResponsePath(value) {
-    try {
-      const url = new URL(value);
-      return url.origin + url.pathname;
-    } catch (_) {
-      return '';
-    }
+    const match = String(value || '').match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?/i);
+    return match ? match[1] + (match[2] || '/') : '';
   }
 
   function parseJsonResponse(text, source, details = {}) {
@@ -58,7 +54,7 @@
         ? 'Steam returned an HTML page instead of JSON. This usually means the Steam session expired, the request was redirected to a sign-in/home page, or Steam returned a web challenge.'
         : 'Steam returned an empty or malformed JSON response.';
       throw new Error(source + ' did not return valid JSON (' + [status, type].filter(Boolean).join('; ') + '). ' +
-        kind + redirected + path + ' Reload the Steam Store page while signed in, then try again. No wishlist changes were made.');
+        kind + redirected + path + ' Reload the Steam Store page while signed in and try again. If this happened during removal, refresh your wishlist before retrying to verify whether the item was removed.');
     }
     return parsed;
   }
