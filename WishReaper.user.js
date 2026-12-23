@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WishReaper - Steam Wishlist Cleaner
 // @namespace    local.wishreaper
-// @version      0.7.3
+// @version      0.7.4
 // @downloadURL  https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js
 // @updateURL    https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js
 // @description  Audit the complete Steam wishlist against your owned and playable Steam Families games before removing selected entries.
@@ -20,6 +20,66 @@
   function validAppId(value) {
     const n = Number(value);
     return Number.isSafeInteger(n) && n > 0 && n <= 4294967295 ? n : null;
+  }
+
+
+  const STEAM_ID64_BASE = 76561197960265728n;
+
+  function normalizeSteamId(value) {
+    const text = String(value ?? '').trim();
+    return /^\\d{17}$/.test(text) ? text : '';
+  }
+
+  function accountIdToSteamId(value) {
+    const text = String(value ?? '').trim();
+    if (!/^\\d{1,10}$/.test(text)) return '';
+    const accountId = BigInt(text);
+    if (accountId <= 0n || accountId > 0xffffffffn) return '';
+    return (STEAM_ID64_BASE + accountId).toString();
+  }
+
+  function resolveSteamId(sources = {}) {
+    const directIds = [
+      ...(Array.isArray(sources.directIds) ? sources.directIds : []),
+      sources.steamId,
+      sources.globalSteamId,
+      sources.userInfoSteamId,
+      sources.userConfigSteamId
+    ];
+    for (const value of directIds) {
+      const steamId = normalizeSteamId(value);
+      if (steamId) return steamId;
+    }
+
+    const accountIds = [
+      ...(Array.isArray(sources.accountIds) ? sources.accountIds : []),
+      sources.accountId,
+      sources.globalAccountId,
+      sources.userInfoAccountId,
+      sources.userConfigAccountId
+    ];
+    for (const value of accountIds) {
+      const steamId = accountIdToSteamId(value);
+      if (steamId) return steamId;
+    }
+
+    const cookie = String(sources.cookie || '');
+    const cookieMatch = cookie.match(/(?:^|;\\s*)steamLoginSecure=([^;]+)/i);
+    if (cookieMatch) {
+      try {
+        const value = decodeURIComponent(cookieMatch[1]).split('||')[0];
+        const steamId = normalizeSteamId(value);
+        if (steamId) return steamId;
+      } catch (_) {
+        // Malformed cookie values are ignored; no cookie is modified or stored.
+      }
+    }
+
+    const html = String(sources.html || '');
+    const htmlMatch = html.match(/g_steamID\\s*=\\s*["']?(\\d{17})["']?/i);
+    if (htmlMatch) return normalizeSteamId(htmlMatch[1]);
+
+    return '';
   }
 
   function concatBytes(...parts) {
@@ -261,7 +321,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { validAppId, parseAppIds, indexFamily, classify, concatBytes, utf8Encode, utf8Decode, encodeVarint, encodeProtoUint, encodeProtoBool, encodeProtoFixed64, encodeProtoBytes, encodeProtoString, parseProtoFields, parseWishlistResponse, parseWishlistCountResponse, parseFamilyGroupForUserResponse, parseSharedLibraryAppsResponse, protoFixed64ToString, bytesToBase64 };
+    module.exports = { validAppId, normalizeSteamId, accountIdToSteamId, resolveSteamId, parseAppIds, indexFamily, classify, concatBytes, utf8Encode, utf8Decode, encodeVarint, encodeProtoUint, encodeProtoBool, encodeProtoFixed64, encodeProtoBytes, encodeProtoString, parseProtoFields, parseWishlistResponse, parseWishlistCountResponse, parseFamilyGroupForUserResponse, parseSharedLibraryAppsResponse, protoFixed64ToString, bytesToBase64 };
     return;
   }
 
@@ -272,20 +332,67 @@
   let busy = false;
   const selected = new Set();
 
-  function config(name) {
+  function parseConfigObject(raw) {
     try {
-      const raw = document.querySelector('#application_config')?.getAttribute(name);
-      return raw ? JSON.parse(raw) : {};
+      const value = JSON.parse(raw || '{}');
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     } catch (_) {
       return {};
     }
   }
 
   function getSteamId() {
-    const userConfig = config('data-userinfo');
-    const steamId = String(userConfig.steamid || steamPage.g_steamID || '').trim();
-    if (!/^\d{17}$/.test(steamId)) {
-      throw new Error('Could not read the signed-in SteamID64 from the Steam Store page. Reload the wishlist while signed in and try again.');
+    const configElements = [
+      ...document.querySelectorAll('#application_config, #webui_config')
+    ];
+    const userInfoObjects = [];
+    const storeConfigObjects = [];
+
+    for (const element of configElements) {
+      userInfoObjects.push(parseConfigObject(element.getAttribute('data-userinfo')));
+      storeConfigObjects.push(parseConfigObject(element.getAttribute('data-store_user_config')));
+    }
+
+    const ssr = parseConfigObject(document.querySelector('#valve-ssr-data')?.textContent);
+    const globalUserConfig = steamPage.UserConfig || steamPage.g_UserConfig || {};
+    const ssrUserConfig = ssr.UserConfig || ssr.userConfig || {};
+
+    let globalSteamId = '';
+    let globalAccountId = '';
+    try {
+      globalSteamId = steamPage.g_steamID || '';
+      globalAccountId = steamPage.g_AccountID || '';
+    } catch (_) {
+      // Page globals may be unavailable in an isolated userscript context.
+    }
+
+    const directIds = [
+      globalSteamId,
+      globalUserConfig.steamid,
+      ssrUserConfig.steamid,
+      ...userInfoObjects.map(value => value.steamid),
+      ...storeConfigObjects.map(value => value.steamid)
+    ];
+    const accountIds = [
+      globalAccountId,
+      globalUserConfig.accountid,
+      ssrUserConfig.accountid,
+      ...userInfoObjects.map(value => value.accountid),
+      ...storeConfigObjects.map(value => value.accountid)
+    ];
+
+    const steamId = resolveSteamId({
+      directIds,
+      accountIds,
+      cookie: document.cookie,
+      html: document.documentElement?.innerHTML || ''
+    });
+
+    if (!steamId) {
+      throw new Error(
+        'WishReaper could not identify the signed-in Steam account. Steam did not expose a usable SteamID64 or AccountID in its page configuration, page globals, or readable login cookie. ' +
+        'Make sure this Firefox tab is signed in at store.steampowered.com, then reload the wishlist. No Steam API request or wishlist change was made.'
+      );
     }
     return steamId;
   }
@@ -417,7 +524,7 @@
 
   const panel = element('section');
   panel.id = PANEL_ID;
-  const title = element('h3', '', 'WishReaper 0.7.3');
+  const title = element('h3', '', 'WishReaper 0.7.4');
   const summary = element('p', 'wr-muted', 'Nothing is removed without your selection and confirmation.');
   const actions = element('div');
   const scanButton = element('button', '', 'Scan complete wishlist');
