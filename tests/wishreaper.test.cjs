@@ -7,6 +7,9 @@ const path = require('node:path');
 
 const {
   validAppId,
+  normalizeSteamId,
+  accountIdToSteamId,
+  resolveSteamId,
   parseAppIds,
   indexFamily,
   classify,
@@ -170,5 +173,57 @@ test('Gist metadata stays on the stable install and update URLs', () => {
   const gistRaw = 'https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js';
   assert.equal(script.match(/^\/\/ @downloadURL\s+(.+)$/m)[1].trim(), gistRaw);
   assert.equal(script.match(/^\/\/ @updateURL\s+(.+)$/m)[1].trim(), gistRaw);
-  assert.match(script, /^\/\/ @version\s+0\.7\.3$/m);
+  assert.match(script, /^\/\/ @version\s+0\.7\.4$/m);
+});
+
+
+test('signed-in SteamID detection accepts a direct 64-bit ID', () => {
+  assert.equal(normalizeSteamId('76561198000000001'), '76561198000000001');
+  assert.equal(normalizeSteamId('123456'), '');
+});
+
+test('signed-in SteamID detection converts a 32-bit AccountID safely', () => {
+  const expected = (76561197960265728n + 123456n).toString();
+  assert.equal(accountIdToSteamId('123456'), expected);
+  assert.equal(accountIdToSteamId(123456), expected);
+  assert.equal(accountIdToSteamId('0'), '');
+  assert.equal(accountIdToSteamId('4294967296'), '');
+});
+
+test('SteamID detection checks page configuration and SSR UserConfig', () => {
+  assert.equal(resolveSteamId({
+    userInfoSteamId: '76561198000000001'
+  }), '76561198000000001');
+  assert.equal(resolveSteamId({
+    userConfigAccountId: '123456'
+  }), (76561197960265728n + 123456n).toString());
+});
+
+test('SteamID detection extracts the account ID from steamLoginSecure when readable', () => {
+  assert.equal(
+    resolveSteamId({ cookie: 'foo=bar; steamLoginSecure=76561198000000001%7C%7Csession-token; other=value' }),
+    '76561198000000001'
+  );
+});
+
+test('SteamID detection falls back to g_steamID embedded in page markup', () => {
+  assert.equal(
+    resolveSteamId({ html: '<script>var g_steamID = "76561198000000001";</script>' }),
+    '76561198000000001'
+  );
+});
+
+test('SteamID detection does not guess when no valid account identifier exists', () => {
+  assert.equal(resolveSteamId({ accountIds: ['0', '4294967296'], cookie: 'sessionid=abc' }), '');
+});
+
+test('runtime SteamID reader checks all supported Store identity sources', () => {
+  const script = fs.readFileSync(path.join(__dirname, '..', 'WishReaper.user.js'), 'utf8');
+  assert.match(script, /#application_config, #webui_config/);
+  assert.match(script, /#valve-ssr-data/);
+  assert.match(script, /globalUserConfig\.steamid/);
+  assert.match(script, /globalAccountId/);
+  assert.match(script, /steamLoginSecure/);
+  assert.match(script, /g_steamID/);
+  assert.match(script, /WishReaper 0\.7\.4/);
 });

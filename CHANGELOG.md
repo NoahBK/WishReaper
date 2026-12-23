@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.4
+
+* Expanded the signed-in Steam account lookup to include Store page configuration, SSR `UserConfig`, legacy page globals, and the readable `steamLoginSecure` cookie.
+* Converts Steam's 32-bit AccountID to the correct 64-bit SteamID when needed.
+* Adds regression tests for direct IDs, AccountID conversion, cookie parsing, page markup fallback, and safe rejection of missing identity data.
+
+
 ## v0.7.3
 
 * Removed the obsolete `/pointssummary/ajaxgetasyncconfig` webapi-token lookup. Steam Store pages no longer embed that token.

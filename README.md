@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="Release" src="https://img.shields.io/badge/release-v0.7.3-bb2736?style=flat-square">
+  <img alt="Release" src="https://img.shields.io/badge/release-v0.7.4-bb2736?style=flat-square">
   <a href="https://github.com/NoahBK/WishReaper/actions/workflows/test.yml"><img alt="GitHub Actions tests" src="https://github.com/NoahBK/WishReaper/actions/workflows/test.yml/badge.svg"></a>
   <img alt="Steam Families" src="https://img.shields.io/badge/Steam-Families-1b2838?style=flat-square">
 </p>
@@ -53,7 +53,7 @@ WishReaper scans your **entire Steam wishlist** and checks it against games you 
 
 ## Using WishReaper
 
-WishReaper now uses Steam's same-origin Unified Messages (`/um/`) endpoints. It relies on your active Steam Store login session instead of requesting the old `webapi_token` from `/pointssummary/ajaxgetasyncconfig`. Steam's `X-EResult` response header is checked before any data is accepted.
+WishReaper now uses Steam's same-origin Unified Messages (`/um/`) endpoints. It uses your active Steam Store login session instead of requesting the old `webapi_token`. WishReaper detects your SteamID64 from Store page configuration, SSR UserConfig, the AccountID, page globals, or a readable `steamLoginSecure` cookie.
 
 1. **Scan.** WishReaper reads the full wishlist and Steam Families library, then compares AppIDs.
 2. **Review.** Check which titles are yours and which are available through family sharing. Sharing may end later.
@@ -86,6 +86,12 @@ No. Shared access can change if the family membership, license, or publisher res
 </details>
 
 ## Latest changes
+
+**v0.7.4**
+
+* Expanded signed-in account detection to cover Store page configuration, SSR UserConfig, legacy globals, and the readable login cookie.
+* Converts the Steam AccountID to SteamID64 when the Store page does not expose the full 64-bit ID.
+* Keeps a strict no-action failure when no valid account identifier can be confirmed.
 
 **v0.7.3**
 
