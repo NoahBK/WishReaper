@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.3
+
+* Removed the obsolete `/pointssummary/ajaxgetasyncconfig` webapi-token lookup. Steam Store pages no longer embed that token.
+* Moved wishlist, wishlist-count, family membership, shared-library, and wishlist-removal calls to Steam's same-origin `/um/` Unified Messages gateway.
+* Added a small Protobuf encoder/decoder for the exact Steam request and response fields used by WishReaper.
+* Uses the logged-in Store session cookie automatically; no separate API token is read, stored, or requested.
+* Checks HTTP status, redirect state, and Steam's `X-EResult` header before trusting a response.
+* Added regression tests for 64-bit SteamIDs, wishlist data, family owners, exclusions, and the new API transport.
+
+
 ## v0.7.2
 
 * Replaced direct response `.json()` calls with a safe JSON reader for Steam API, session-token, and wishlist-removal requests.

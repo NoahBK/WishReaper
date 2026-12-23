@@ -1,15 +1,12 @@
 // ==UserScript==
 // @name         WishReaper - Steam Wishlist Cleaner
 // @namespace    local.wishreaper
-// @version      0.7.2
+// @version      0.7.3
 // @downloadURL  https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js
 // @updateURL    https://gist.githubusercontent.com/NoahBK/555e821c91b5cdc4fa1a9b3cf5f6f1ce/raw/WishReaper.user.js
 // @description  Audit the complete Steam wishlist against your owned and playable Steam Families games before removing selected entries.
 // @match        https://store.steampowered.com/wishlist/id/Noah_BK*
-// @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
-// @connect      api.steampowered.com
-// @connect      store.steampowered.com
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -25,38 +22,189 @@
     return Number.isSafeInteger(n) && n > 0 && n <= 4294967295 ? n : null;
   }
 
-  function responseHeader(headers, name) {
-    const prefix = name.toLowerCase() + ':';
-    const line = String(headers || '').split(/\r?\n/).find(item => item.toLowerCase().startsWith(prefix));
-    return line ? line.slice(prefix.length).trim() : '';
-  }
-
-  function safeResponsePath(value) {
-    const match = String(value || '').match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?/i);
-    return match ? match[1] + (match[2] || '/') : '';
-  }
-
-  function parseJsonResponse(text, source, details = {}) {
-    const raw = String(text ?? '').replace(/^\uFEFF/, '').trim();
-    let parsed;
-    try {
-      if (!raw) throw new Error('empty');
-      parsed = JSON.parse(raw);
-    } catch (_) {
-      const contentType = String(details.contentType || '').split(';')[0].trim();
-      const looksLikeHtml = /^<(?:!doctype\s+html|html|head|body)\b/i.test(raw) ||
-        /text\/html/i.test(contentType);
-      const status = details.status == null ? '' : 'HTTP ' + details.status;
-      const type = contentType ? 'Content-Type: ' + contentType : 'Content-Type: unavailable';
-      const path = details.finalUrl ? ' Final URL: ' + safeResponsePath(details.finalUrl) + '.' : '';
-      const redirected = details.redirected ? ' Steam redirected the request before responding.' : '';
-      const kind = looksLikeHtml
-        ? 'Steam returned an HTML page instead of JSON. This usually means the Steam session expired, the request was redirected to a sign-in/home page, or Steam returned a web challenge.'
-        : 'Steam returned an empty or malformed JSON response.';
-      throw new Error(source + ' did not return valid JSON (' + [status, type].filter(Boolean).join('; ') + '). ' +
-        kind + redirected + path + ' Reload the Steam Store page while signed in and try again. If this happened during removal, refresh your wishlist before retrying to verify whether the item was removed.');
+  function concatBytes(...parts) {
+    const length = parts.reduce((sum, part) => sum + part.length, 0);
+    const output = new Uint8Array(length);
+    let offset = 0;
+    for (const part of parts) {
+      output.set(part, offset);
+      offset += part.length;
     }
-    return parsed;
+    return output;
+  }
+
+  function utf8Encode(value) {
+    const escaped = encodeURIComponent(String(value));
+    const output = [];
+    for (let i = 0; i < escaped.length; i++) {
+      if (escaped[i] === '%') {
+        output.push(parseInt(escaped.slice(i + 1, i + 3), 16));
+        i += 2;
+      } else {
+        output.push(escaped.charCodeAt(i));
+      }
+    }
+    return Uint8Array.from(output);
+  }
+
+  function utf8Decode(bytes) {
+    let escaped = '';
+    for (const byte of bytes) escaped += '%' + byte.toString(16).padStart(2, '0');
+    return decodeURIComponent(escaped);
+  }
+
+  function encodeVarint(value) {
+    let n = BigInt(value);
+    if (n < 0n) n = BigInt.asUintN(64, n);
+    const output = [];
+    while (n > 0x7fn) {
+      output.push(Number(n & 0x7fn) | 0x80);
+      n >>= 7n;
+    }
+    output.push(Number(n));
+    return Uint8Array.from(output);
+  }
+
+  function encodeProtoUint(fieldNumber, value) {
+    return concatBytes(encodeVarint((BigInt(fieldNumber) << 3n) | 0n), encodeVarint(value));
+  }
+
+  function encodeProtoBool(fieldNumber, value) {
+    return encodeProtoUint(fieldNumber, value ? 1 : 0);
+  }
+
+  function encodeProtoFixed64(fieldNumber, value) {
+    let n = BigInt(value);
+    if (n < 0n || n > 0xffffffffffffffffn) throw new Error('Invalid fixed64 value.');
+    const raw = new Uint8Array(8);
+    for (let i = 0; i < 8; i++) {
+      raw[i] = Number(n & 0xffn);
+      n >>= 8n;
+    }
+    return concatBytes(encodeVarint((BigInt(fieldNumber) << 3n) | 1n), raw);
+  }
+
+  function encodeProtoBytes(fieldNumber, value) {
+    return concatBytes(
+      encodeVarint((BigInt(fieldNumber) << 3n) | 2n),
+      encodeVarint(value.length),
+      value
+    );
+  }
+
+  function encodeProtoString(fieldNumber, value) {
+    return encodeProtoBytes(fieldNumber, utf8Encode(value));
+  }
+
+  function readProtoVarint(bytes, state) {
+    let value = 0n;
+    for (let index = 0; index < 10; index++) {
+      if (state.offset >= bytes.length) throw new Error('Steam returned a truncated Protobuf message.');
+      const byte = bytes[state.offset++];
+      value |= BigInt(byte & 0x7f) << BigInt(index * 7);
+      if ((byte & 0x80) === 0) return value;
+    }
+    throw new Error('Steam returned an invalid Protobuf varint.');
+  }
+
+  function parseProtoFields(input) {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input || 0);
+    const state = { offset: 0 };
+    const fields = [];
+    while (state.offset < bytes.length) {
+      const tag = readProtoVarint(bytes, state);
+      const number = Number(tag >> 3n);
+      const wireType = Number(tag & 7n);
+      if (!number) throw new Error('Steam returned an invalid Protobuf field number.');
+      if (wireType === 0) {
+        fields.push({ number, wireType, value: readProtoVarint(bytes, state) });
+      } else if (wireType === 1 || wireType === 5) {
+        const size = wireType === 1 ? 8 : 4;
+        if (state.offset + size > bytes.length) throw new Error('Steam returned a truncated Protobuf field.');
+        fields.push({ number, wireType, value: bytes.slice(state.offset, state.offset + size) });
+        state.offset += size;
+      } else if (wireType === 2) {
+        const length = Number(readProtoVarint(bytes, state));
+        if (!Number.isSafeInteger(length) || length < 0 || state.offset + length > bytes.length) {
+          throw new Error('Steam returned an invalid Protobuf field length.');
+        }
+        fields.push({ number, wireType, value: bytes.slice(state.offset, state.offset + length) });
+        state.offset += length;
+      } else {
+        throw new Error('Steam returned an unsupported Protobuf wire type.');
+      }
+    }
+    return fields;
+  }
+
+  function firstProtoVarint(fields, number) {
+    return fields.find(field => field.number === number && field.wireType === 0)?.value;
+  }
+
+  function protoFixed64ToString(bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.length !== 8) {
+      throw new Error('Steam returned an invalid fixed64 SteamID.');
+    }
+    let value = 0n;
+    for (let index = 7; index >= 0; index--) value = (value << 8n) | BigInt(bytes[index]);
+    return value.toString();
+  }
+
+  function parseWishlistResponse(bytes) {
+    const fields = parseProtoFields(bytes);
+    const ids = new Set();
+    for (const item of fields.filter(field => field.number === 1 && field.wireType === 2)) {
+      const appid = validAppId(Number(firstProtoVarint(parseProtoFields(item.value), 1)));
+      if (!appid) throw new Error('Steam returned a wishlist item with an invalid AppID.');
+      if (ids.has(appid)) throw new Error('Steam returned duplicate wishlist AppIDs.');
+      ids.add(appid);
+    }
+    return ids;
+  }
+
+  function parseWishlistCountResponse(bytes) {
+    const count = firstProtoVarint(parseProtoFields(bytes), 1);
+    if (count === undefined || count > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error('Steam returned an invalid wishlist item count.');
+    }
+    return Number(count);
+  }
+
+  function parseFamilyGroupForUserResponse(bytes) {
+    const fields = parseProtoFields(bytes);
+    const familyGroupId = firstProtoVarint(fields, 1) || 0n;
+    const notMember = Boolean(firstProtoVarint(fields, 2) || 0n);
+    return { familyGroupId: familyGroupId.toString(), notMember };
+  }
+
+  function parseSharedLibraryAppsResponse(bytes) {
+    const fields = parseProtoFields(bytes);
+    return fields
+      .filter(field => field.number === 1 && field.wireType === 2)
+      .map(field => {
+        const appFields = parseProtoFields(field.value);
+        const appid = Number(firstProtoVarint(appFields, 1) || 0n);
+        const owners = appFields
+          .filter(item => item.number === 2 && item.wireType === 1)
+          .map(item => protoFixed64ToString(item.value));
+        const nameBytes = appFields.find(item => item.number === 6 && item.wireType === 2)?.value;
+        const reason = firstProtoVarint(appFields, 10) || 0n;
+        if (!validAppId(appid)) throw new Error('Steam Families returned an invalid AppID.');
+        return {
+          appid,
+          owner_steamids: owners,
+          name: nameBytes ? utf8Decode(nameBytes) : '',
+          exclude_reason: Number(BigInt.asIntN(32, reason))
+        };
+      });
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+    }
+    return btoa(binary);
   }
 
   function parseAppIds(value) {
@@ -113,7 +261,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { validAppId, parseAppIds, parseWishlist, indexFamily, classify, parseJsonResponse };
+    module.exports = { validAppId, parseAppIds, indexFamily, classify, concatBytes, utf8Encode, utf8Decode, encodeVarint, encodeProtoUint, encodeProtoBool, encodeProtoFixed64, encodeProtoBytes, encodeProtoString, parseProtoFields, parseWishlistResponse, parseWishlistCountResponse, parseFamilyGroupForUserResponse, parseSharedLibraryAppsResponse, protoFixed64ToString, bytesToBase64 };
     return;
   }
 
@@ -133,84 +281,70 @@
     }
   }
 
-  function jwtSteamId(token) {
-    try {
-      const part = token.split('.')[1];
-      if (!part) return '';
-      const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
-      const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
-      return /^\d{17}$/.test(String(payload.sub || '')) ? String(payload.sub) : '';
-    } catch (_) {
-      return '';
-    }
-  }
-
-  function gmJson(path, params) {
-    const query = new URLSearchParams(params || {});
-    const url = 'https://api.steampowered.com/' + path + (query.size ? '?' + query.toString() : '');
-    return new Promise((resolve, reject) => GM_xmlhttpRequest({
-      method: 'GET', url, timeout: 30000,
-      headers: { Accept: 'application/json' },
-      onload(res) {
-        const contentType = responseHeader(res.responseHeaders, 'content-type');
-        if (res.status !== 200) {
-          return reject(new Error(path + ' failed with HTTP ' + res.status + (res.statusText ? ' ' + res.statusText : '') +
-            (contentType ? ' (' + contentType.split(';')[0] + ')' : '') + '. Check that Steam is signed in and try again.'));
-        }
-        const finalUrl = String(res.finalUrl || url);
-        const redirected = safeResponsePath(finalUrl) !== safeResponsePath(url);
-        try {
-          resolve(parseJsonResponse(res.responseText, path, {
-            status: res.status, contentType, finalUrl, redirected
-          }));
-        } catch (error) {
-          reject(error);
-        }
-      },
-      onerror() { reject(new Error('Could not contact the Steam Web API.')); },
-      ontimeout() { reject(new Error('Steam Web API request timed out.')); }
-    }));
-  }
-
-  async function tokenAndSteamId() {
+  function getSteamId() {
     const userConfig = config('data-userinfo');
-    const storeConfig = config('data-store_user_config');
-    let token = String(storeConfig.webapi_token || '').trim();
-    if (!token) {
-      const tokenUrl = new URL('/pointssummary/ajaxgetasyncconfig', location.origin);
-      const response = await fetch(tokenUrl, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { Accept: 'application/json' }
-      });
-      const responseText = await response.text();
-      if (!response.ok) {
-        throw new Error('Steam session-token request failed with HTTP ' + response.status +
-          (response.redirected ? ' after a redirect.' : '.') +
-          ' Sign in to the Steam Store, reload your wishlist, and try again.');
-      }
-      const data = parseJsonResponse(responseText, 'Steam session-token request', {
-        status: response.status,
-        contentType: response.headers.get('content-type') || '',
-        finalUrl: response.url,
-        redirected: response.redirected
-      });
-      token = String(data?.data?.webapi_token || '').trim();
-      if (!token) {
-        throw new Error('Steam returned JSON but did not provide a webapi_token. The Steam Store session may have expired or the account is not signed in on store.steampowered.com. Reload the Store page while signed in and try again.');
-      }
-    }
-    if (!token) throw new Error('Sign in to Steam to retrieve a Steam session token.');
-    const fromPage = String(userConfig.steamid || steamPage.g_steamID || '').trim();
-    const fromToken = jwtSteamId(token);
-    if (fromPage && fromToken && fromPage !== fromToken) {
-      throw new Error('Steam account mismatch. Refresh your Steam login before scanning.');
-    }
-    const steamId = fromPage || fromToken;
+    const steamId = String(userConfig.steamid || steamPage.g_steamID || '').trim();
     if (!/^\d{17}$/.test(steamId)) {
-      throw new Error('Could not verify the signed-in SteamID64. No removals are allowed.');
+      throw new Error('Could not read the signed-in SteamID64 from the Steam Store page. Reload the wishlist while signed in and try again.');
     }
-    return { steamId, token };
+    return steamId;
+  }
+
+  function safeResponsePath(value) {
+    const match = String(value || '').match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?/i);
+    return match ? match[1] + (match[2] || '/') : '';
+  }
+
+  async function readUmResponse(response, endpoint, label) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const result = response.headers.get('x-eresult');
+    const errorMessage = response.headers.get('x-error_message') || '';
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const finalPath = safeResponsePath(response.url);
+    const expectedPath = safeResponsePath(endpoint);
+    const preview = String.fromCharCode(...bytes.subarray(0, Math.min(bytes.length, 96))).trimStart();
+    const html = contentType.includes('text/html') || /^<(?:!doctype\s+html|html|head|body)\b/i.test(preview);
+
+    if (!response.ok) {
+      throw new Error(label + ' failed with HTTP ' + response.status + '. Reload Steam while signed in and try again.');
+    }
+    if (response.redirected || (finalPath && expectedPath && finalPath !== expectedPath) || html) {
+      throw new Error(label + ' returned an HTML page or redirect instead of Steam Protobuf data. Steam may have ended the Store session. Reload the Steam Store page while signed in, then scan again.');
+    }
+    if (!result) {
+      throw new Error(label + ' did not include Steam’s X-EResult response header. The endpoint may have changed or the response was intercepted. No wishlist changes were made.');
+    }
+    if (result !== '1') {
+      throw new Error(label + ' was rejected by Steam (EResult ' + result + (errorMessage ? ': ' + errorMessage : '') + '). No wishlist changes were made.');
+    }
+    return bytes;
+  }
+
+  async function umGet(service, method, requestBytes, label) {
+    const url = new URL('/um/' + service + '/' + method + '/', location.origin);
+    url.searchParams.set('input_protobuf_encoded', bytesToBase64(requestBytes));
+    const response = await fetch(url.href, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/octet-stream' }
+    });
+    return readUmResponse(response, url.href, label);
+  }
+
+  async function umPost(service, method, requestBytes, label) {
+    const url = new URL('/um/' + service + '/' + method + '/', location.origin);
+    const response = await fetch(url.href, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/octet-stream',
+        'Content-Type': 'application/octet-stream'
+      },
+      body: requestBytes
+    });
+    return readUmResponse(response, url.href, label);
   }
 
   function loadedTitles() {
@@ -225,40 +359,49 @@
     return titles;
   }
 
-  async function getWishlist(steamId, token) {
-    const data = await gmJson('IWishlistService/GetWishlist/v1/', { steamid: steamId, access_token: token });
-    const ids = parseWishlist(data);
-    const count = await gmJson('IWishlistService/GetWishlistItemCount/v1/', { steamid: steamId, access_token: token });
-    const expected = Number(count?.response?.count);
-    if (!Number.isSafeInteger(expected) || expected < 0) {
-      throw new Error('Could not verify the total wishlist count.');
-    }
+  async function getWishlist(steamId) {
+    const request = encodeProtoFixed64(1, steamId);
+    const wishlistBytes = await umGet('Wishlist', 'GetWishlist', request, 'Steam wishlist lookup');
+    const ids = parseWishlistResponse(wishlistBytes);
+
+    const countBytes = await umGet('Wishlist', 'GetWishlistItemCount', request, 'Steam wishlist count check');
+    const expected = parseWishlistCountResponse(countBytes);
     if (ids.size !== expected) {
-      throw new Error('Wishlist incomplete: received ' + ids.size + ' entries, Steam reports ' + expected + '.');
+      throw new Error('Wishlist incomplete: Steam returned ' + ids.size + ' items but reported ' + expected + '. No removals are allowed.');
     }
     return ids;
   }
 
-  async function getFamily(token) {
-    const membership = await gmJson('IFamilyGroupsService/GetFamilyGroupForUser/v1/', {
-      access_token: token, include_family_group_response: 'true'
-    });
-    const familyId = String(membership?.response?.family_groupid || '');
-    if (!/^\d+$/.test(familyId) || familyId === '0') {
+  async function getFamily(steamId) {
+    const membershipRequest = concatBytes(
+      encodeProtoUint(1, BigInt(steamId)),
+      encodeProtoBool(2, true)
+    );
+    const membershipBytes = await umGet(
+      'FamilyGroups', 'GetFamilyGroupForUser', membershipRequest, 'Steam Family membership lookup'
+    );
+    const membership = parseFamilyGroupForUserResponse(membershipBytes);
+    if (membership.notMember || !/^[1-9]\d*$/.test(membership.familyGroupId)) {
       throw new Error('Steam did not return an active Steam Family for this account.');
     }
-    const response = await gmJson('IFamilyGroupsService/GetSharedLibraryApps/v1/', {
-      access_token: token, family_groupid: familyId, include_own: 'true',
-      include_excluded: 'true', include_free: 'false',
-      include_non_games: 'true', max_apps: String(LIMIT), language: 'english'
-    });
-    if (!Array.isArray(response?.response?.apps)) {
-      throw new Error('Steam did not return a valid family app list.');
+
+    const sharedLibraryRequest = concatBytes(
+      encodeProtoFixed64(1, membership.familyGroupId),
+      encodeProtoBool(2, true),
+      encodeProtoBool(3, true),
+      encodeProtoString(5, 'english'),
+      encodeProtoUint(6, LIMIT),
+      encodeProtoBool(7, true),
+      encodeProtoFixed64(8, steamId)
+    );
+    const appsBytes = await umGet(
+      'FamilyGroups', 'GetSharedLibraryApps', sharedLibraryRequest, 'Steam Families shared-library lookup'
+    );
+    const apps = parseSharedLibraryAppsResponse(appsBytes);
+    if (apps.length >= LIMIT) {
+      throw new Error('Steam Families reached the requested app limit. The result may be incomplete, so no removals are allowed.');
     }
-    if (response.response.apps.length >= LIMIT) {
-      throw new Error('Family library reached the requested limit; the result may be incomplete.');
-    }
-    return response.response.apps;
+    return apps;
   }
 
   function element(tag, className, text) {
@@ -274,7 +417,7 @@
 
   const panel = element('section');
   panel.id = PANEL_ID;
-  const title = element('h3', '', 'WishReaper 0.7.2');
+  const title = element('h3', '', 'WishReaper 0.7.3');
   const summary = element('p', 'wr-muted', 'Nothing is removed without your selection and confirmation.');
   const actions = element('div');
   const scanButton = element('button', '', 'Scan complete wishlist');
@@ -375,15 +518,15 @@
     manualButton.disabled = true;
     message('Loading account, entire wishlist, and Steam Families library...');
     try {
-      const { steamId, token } = await tokenAndSteamId();
-      const wishlist = await getWishlist(steamId, token);
+      const steamId = getSteamId();
+      const wishlist = await getWishlist(steamId);
       const titles = loadedTitles();
       // A mismatch may indicate a different wishlist owner or stale page state.
       if ([...titles.keys()].some(id => !wishlist.has(id))) {
         throw new Error('Visible wishlist entries do not match the signed-in account. No removals allowed.');
       }
       // Page rows are labels only; Steam's API is the authoritative complete list.
-      const apps = await getFamily(token);
+      const apps = await getFamily(steamId);
       const family = indexFamily(apps, steamId);
       current = { steamId, wishlist, titles, family, items: new Map() };
       addMatches(wishlist);
@@ -411,36 +554,13 @@
     draw();
   }
 
-  function sessionId() {
-    const fromPage = String(steamPage.g_sessionID || '');
-    const cookie = document.cookie.match(/(?:^|;\s*)sessionid=([^;]+)/)?.[1] || '';
-    return fromPage || decodeURIComponent(cookie);
-  }
-
-  async function removeFromWishlist(id, session) {
-    const body = new URLSearchParams({ sessionid: session, appid: String(id) });
-    const result = await fetch('/api/removefromwishlist', {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-      body: body.toString()
-    });
-    if (!result.ok) throw new Error('Steam removal returned HTTP ' + result.status + '.');
-    const responseText = await result.text();
-    const data = parseJsonResponse(responseText, 'Steam wishlist removal for AppID ' + id, {
-      status: result.status,
-      contentType: result.headers.get('content-type') || '',
-      finalUrl: result.url,
-      redirected: result.redirected
-    });
-    if (!(data?.success === true || data?.success === 1 || data?.response?.success === true || data?.response?.success === 1)) {
-      throw new Error('Steam did not confirm removal.');
-    }
+  async function removeFromWishlist(id) {
+    const request = encodeProtoUint(1, id);
+    await umPost('Wishlist', 'RemoveFromWishlist', request, 'Steam wishlist removal for AppID ' + id);
   }
 
   async function removeSelected() {
     if (!current || busy || !selected.size) return;
-    const session = sessionId();
-    if (!session) return message('Steam session ID unavailable. No removals made.', true);
     const items = [...selected].map(id => current.items.get(id)).filter(Boolean);
     const sample = items.slice(0, 20).map(item => item.title + ' (' + item.appId + ')').join('\n');
     if (!confirm('Remove ' + items.length + ' selected wishlist entries?\n\n' + sample +
@@ -453,20 +573,20 @@
     const accepted = [];
     const failed = [];
     try {
-      const identity = await tokenAndSteamId();
-      if (identity.steamId !== current.steamId) throw new Error('Steam account changed since scan.');
-      const before = await getWishlist(current.steamId, identity.token);
+      const activeSteamId = getSteamId();
+      if (activeSteamId !== current.steamId) throw new Error('Steam account changed since scan.');
+      const before = await getWishlist(current.steamId);
       if (items.some(item => !before.has(item.appId))) throw new Error('Wishlist changed since scan. Scan again.');
       for (const item of items) {
         try {
-          await removeFromWishlist(item.appId, session);
+          await removeFromWishlist(item.appId);
           accepted.push(item.appId);
         } catch (error) {
           failed.push(item.appId + ': ' + error.message);
         }
         message('Removal requests processed: ' + (accepted.length + failed.length) + ' of ' + items.length + '.');
       }
-      const remaining = await getWishlist(current.steamId, identity.token);
+      const remaining = await getWishlist(current.steamId);
       const verified = accepted.filter(id => !remaining.has(id));
       const stillPresent = accepted.filter(id => remaining.has(id));
       if (stillPresent.length) failed.push('Steam still lists these AppIDs: ' + stillPresent.join(', '));
