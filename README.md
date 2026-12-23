@@ -89,6 +89,12 @@ No. Shared access can change if the family membership, license, or publisher res
 
 **v0.7.2**
 
+* Replaced unchecked JSON parsing with safer response handling for Steam API, session-token, and wishlist-removal requests.
+* Identifies HTML login pages, redirects, empty responses, and malformed JSON, including the specific Steam request that failed.
+* Keeps response bodies and session tokens out of error messages.
+
+**v0.7.1**
+
 * Removed the game-specific diagnostic prefill. Automatic detection does not require manual input.
 * Kept complete wishlist scanning, Steam Families eligibility checks, and explicit removal confirmation.
 * Added regression coverage for matching and diagnostic behavior.
