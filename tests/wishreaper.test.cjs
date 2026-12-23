@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  validAppId, parseAppIds, parseWishlist, indexFamily, classify
+  validAppId, parseAppIds, parseWishlist, indexFamily, classify, parseJsonResponse
 } = require('../WishReaper.user.js');
 
 const me = '76561198000000001';
@@ -78,4 +78,43 @@ test('Gist metadata uses stable links for install and updates', () => {
   const update = script.match(/^\/\/ @updateURL\s+(.+)$/m)[1].trim();
   assert.equal(download, gistRaw);
   assert.equal(update, gistRaw);
+});
+
+
+test('Steam JSON reader accepts valid JSON', () => {
+  assert.deepEqual(parseJsonResponse('{"success":1,"data":{"webapi_token":"example"}}', 'Token endpoint', {
+    status: 200, contentType: 'application/json'
+  }), { success: 1, data: { webapi_token: 'example' } });
+});
+
+test('Steam JSON reader identifies HTML login and redirect responses', () => {
+  assert.throws(
+    () => parseJsonResponse('<!doctype html><html><body>Sign in</body></html>', 'Steam session-token request', {
+      status: 200, contentType: 'text/html; charset=UTF-8',
+      finalUrl: 'https://store.steampowered.com/', redirected: true
+    }),
+    error => error.message.includes('Steam session-token request') &&
+      error.message.includes('HTML page instead of JSON') &&
+      error.message.includes('redirected') &&
+      error.message.includes('store.steampowered.com/')
+  );
+});
+
+test('Steam JSON reader explains empty or malformed bodies without exposing response contents', () => {
+  assert.throws(
+    () => parseJsonResponse('not-json-secret-value', 'Steam family API', {
+      status: 200, contentType: 'text/plain'
+    }),
+    error => error.message.includes('empty or malformed JSON') &&
+      !error.message.includes('secret-value')
+  );
+});
+
+test('all network responses use the safe JSON reader', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const script = fs.readFileSync(path.join(__dirname, '..', 'WishReaper.user.js'), 'utf8');
+  assert.doesNotMatch(script, /\.json\(\)/);
+  assert.match(script, /parseJsonResponse\(responseText, 'Steam session-token request'/);
+  assert.match(script, /parseJsonResponse\(responseText, 'Steam wishlist removal/);
 });
